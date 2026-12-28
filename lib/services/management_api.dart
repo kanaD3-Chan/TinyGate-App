@@ -42,6 +42,66 @@ class ManagementApi {
     required bool power,
     int timeoutMs = 5000,
   }) async {
+    return _postCommand(baseUrl, {
+      'device_id': deviceId,
+      'endpoint': endpoint,
+      'action': 'set_power',
+      'power': power,
+      'timeout_ms': timeoutMs,
+    });
+  }
+
+  Future<String?> sendSetBrightness({
+    required String baseUrl,
+    required String deviceId,
+    int endpoint = 1,
+    required int brightness,
+    int timeoutMs = 5000,
+  }) async {
+    if (brightness < 0 || brightness > 100) {
+      throw const ManagementApiException('亮度必须在 0 到 100 之间');
+    }
+    return _postCommand(baseUrl, {
+      'device_id': deviceId,
+      'endpoint': endpoint,
+      'action': 'set_brightness',
+      'brightness': brightness,
+      'timeout_ms': timeoutMs,
+    });
+  }
+
+  Future<void> requestZigbeePermitJoin(String baseUrl) async {
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 4)
+      ..idleTimeout = const Duration(seconds: 2);
+    try {
+      final request = await client
+          .postUrl(Uri.parse('$baseUrl/zigbee/permit_join'))
+          .timeout(const Duration(seconds: 5));
+      request.headers.set(HttpHeaders.connectionHeader, 'close');
+      request.contentLength = 0;
+      final response = await request.close().timeout(
+        const Duration(seconds: 6),
+      );
+      final body = await response.transform(utf8.decoder).join();
+      if (response.statusCode != 202 && response.statusCode != 200) {
+        throw ManagementApiException(
+          _errorMessage(body) ?? '开放入网失败（HTTP ${response.statusCode}）',
+        );
+      }
+    } on ManagementApiException {
+      rethrow;
+    } catch (error) {
+      throw ManagementApiException('请求 Zigbee 入网失败：$error');
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<String?> _postCommand(
+    String baseUrl,
+    Map<String, Object?> payload,
+  ) async {
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 4)
       ..idleTimeout = const Duration(seconds: 2);
@@ -49,16 +109,11 @@ class ManagementApi {
       final request = await client
           .postUrl(Uri.parse('$baseUrl/commands'))
           .timeout(const Duration(seconds: 5));
+      final bytes = utf8.encode(jsonEncode(payload));
+      request.headers.set(HttpHeaders.connectionHeader, 'close');
       request.headers.contentType = ContentType.json;
-      request.write(
-        jsonEncode({
-          'device_id': deviceId,
-          'endpoint': endpoint,
-          'action': 'set_power',
-          'power': power,
-          'timeout_ms': timeoutMs,
-        }),
-      );
+      request.contentLength = bytes.length;
+      request.add(bytes);
       final response = await request.close().timeout(
         const Duration(seconds: 6),
       );
@@ -87,9 +142,7 @@ class ManagementApi {
         .getUrl(Uri.parse(url))
         .timeout(const Duration(seconds: 5));
     request.headers.set(HttpHeaders.connectionHeader, 'close');
-    final response = await request.close().timeout(
-      const Duration(seconds: 6),
-    );
+    final response = await request.close().timeout(const Duration(seconds: 6));
     final body = await response.transform(utf8.decoder).join();
     if (response.statusCode != 200) {
       throw ManagementApiException(

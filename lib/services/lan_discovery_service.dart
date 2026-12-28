@@ -49,6 +49,12 @@ class LanDiscoveryService extends ChangeNotifier {
 
   Future<void> restart() => start();
 
+  Future<void> stop() async {
+    await _stopInternal();
+    _discovering = false;
+    _notify();
+  }
+
   void _onDiscoveryChanged() {
     if (_disposed) return;
     final discovery = _discovery;

@@ -12,6 +12,10 @@ class GatewayInfo {
     required this.port,
     required this.zigbeeReady,
     required this.deviceCount,
+    this.mqttConnected,
+    this.powerState,
+    this.socTempC,
+    this.freeHeapBytes,
   });
 
   final String gatewayId;
@@ -25,6 +29,10 @@ class GatewayInfo {
   final int port;
   final bool zigbeeReady;
   final int deviceCount;
+  final bool? mqttConnected;
+  final String? powerState;
+  final double? socTempC;
+  final int? freeHeapBytes;
 
   static GatewayInfo fromJson(Map<String, dynamic> json) {
     return GatewayInfo(
@@ -39,6 +47,10 @@ class GatewayInfo {
       port: (json['port'] as num?)?.toInt() ?? 0,
       zigbeeReady: json['zigbee_ready'] as bool? ?? false,
       deviceCount: (json['device_count'] as num?)?.toInt() ?? 0,
+      mqttConnected: json['mqtt_connected'] as bool?,
+      powerState: json['power_state'] as String?,
+      socTempC: (json['soc_temp_c'] as num?)?.toDouble(),
+      freeHeapBytes: (json['free_heap_bytes'] as num?)?.toInt(),
     );
   }
 }
@@ -59,6 +71,14 @@ class ManagedProperty {
   final String displayUnit;
 
   bool get isBool => value is bool;
+
+  int? get brightnessValue {
+    final current = value;
+    if (current is! num) return null;
+    final number = current.toDouble();
+    if (!number.isFinite || number < 0 || number > 100) return null;
+    return number.round();
+  }
 
   static ManagedProperty fromJson(String name, Map<String, dynamic> json) {
     return ManagedProperty(

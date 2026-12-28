@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../models/lan_gateway.dart';
 import '../models/provisioning_code.dart';
 import '../models/provisioning_protocol.dart';
 import '../models/terminal_binding.dart';
@@ -135,7 +136,7 @@ class _SetupScreenState extends State<SetupScreen> {
             : (ready ? StepPhase.active : StepPhase.upcoming),
       ),
       StepInfo(
-        title: '终端接入',
+        title: '终端接入（可选）',
         icon: Icons.sensors_rounded,
         phase: hasAcceptedTerminal
             ? StepPhase.done
@@ -542,6 +543,28 @@ class _SetupScreenState extends State<SetupScreen> {
                   )
                 : _buildWifiForm(phase),
           ),
+          if (online && _service.ipAddress != null) ...[
+            const SizedBox(height: 14),
+            PrimaryButton(
+              label: '完成配网，进入设备控制',
+              icon: Icons.devices_rounded,
+              onPressed: () {
+                final ip = _service.ipAddress!;
+                Navigator.of(context).pop(
+                  LanGateway(
+                    name: _service.deviceName ?? widget.code.gatewayId,
+                    hostname: _service.deviceName ?? ip,
+                    ip: ip,
+                    port: 8080,
+                    gatewayId: widget.code.gatewayId,
+                    path: '/api/v1',
+                    firmware: null,
+                    instanceName: _service.deviceName ?? widget.code.gatewayId,
+                  ),
+                );
+              },
+            ),
+          ],
         ],
       ),
     );
@@ -793,7 +816,7 @@ class _SetupScreenState extends State<SetupScreen> {
                 ] else if (completed) ...[
                   const SizedBox(height: 10),
                   const Text(
-                    '没有发现兼容设备。请确认传感器/控制器已上电并处于广播状态后重新扫描。',
+                    '没有发现兼容设备。若 BLE 终端已自动连上网关则不会继续广播，可直接返回主页控制。',
                     style: AppTypography.caption,
                   ),
                 ] else ...[

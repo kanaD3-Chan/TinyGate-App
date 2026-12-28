@@ -9,26 +9,31 @@ import '../theme/app_theme.dart';
 import '../widgets/app_buttons.dart';
 import '../widgets/aurora_background.dart';
 import '../widgets/glass_card.dart';
+import '../widgets/device_control_card.dart';
 import '../widgets/pill_badge.dart';
 
 /// LAN management page reached from the home-screen mDNS gateway list.
 class ManagementScreen extends StatefulWidget {
-  const ManagementScreen({super.key, required this.gateway});
+  const ManagementScreen({
+    super.key,
+    required this.gateway,
+    this.api = const ManagementApi(),
+  });
 
   final LanGateway gateway;
+  final ManagementApi api;
 
   @override
   State<ManagementScreen> createState() => _ManagementScreenState();
 }
 
 class _ManagementScreenState extends State<ManagementScreen> {
-  static const _api = ManagementApi();
-
   GatewayManagementSnapshot? _snapshot;
   String? _error;
   bool _loading = true;
   bool _refreshing = false;
   bool _sendingCommand = false;
+  bool _openingZigbeeJoin = false;
   Timer? _pollTimer;
 
   @override
@@ -56,7 +61,7 @@ class _ManagementScreenState extends State<ManagementScreen> {
       });
     }
     try {
-      final snapshot = await _api.fetchSnapshot(widget.gateway.baseUrl);
+      final snapshot = await widget.api.fetchSnapshot(widget.gateway.baseUrl);
       if (!mounted) return;
       setState(() {
         _snapshot = snapshot;
@@ -84,7 +89,7 @@ class _ManagementScreenState extends State<ManagementScreen> {
     if (parsedEndpoint == null) return;
     setState(() => _sendingCommand = true);
     try {
-      await _api.sendSetPower(
+      await widget.api.sendSetPower(
         baseUrl: widget.gateway.baseUrl,
         deviceId: device.deviceId,
         endpoint: parsedEndpoint,
@@ -104,6 +109,57 @@ class _ManagementScreenState extends State<ManagementScreen> {
           .showSnackBar(SnackBar(content: Text(error.message)));
     } finally {
       if (mounted) setState(() => _sendingCommand = false);
+    }
+  }
+
+  Future<bool> _sendBrightness({
+    required ManagedDevice device,
+    required ManagedEndpoint endpoint,
+    required int brightness,
+  }) async {
+    if (_sendingCommand || !device.online) return false;
+    final parsedEndpoint = int.tryParse(endpoint.endpoint);
+    if (parsedEndpoint == null) return false;
+    setState(() => _sendingCommand = true);
+    try {
+      await widget.api.sendSetBrightness(
+        baseUrl: widget.gateway.baseUrl,
+        deviceId: device.deviceId,
+        endpoint: parsedEndpoint,
+        brightness: brightness,
+      );
+      if (!mounted) return false;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('亮度指令已下发')));
+      await Future<void>.delayed(const Duration(milliseconds: 700));
+      await _load(silent: true);
+      return true;
+    } on ManagementApiException catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.message)));
+      }
+      return false;
+    } finally {
+      if (mounted) setState(() => _sendingCommand = false);
+    }
+  }
+
+  Future<void> _openZigbeeJoin() async {
+    if (_openingZigbeeJoin) return;
+    setState(() => _openingZigbeeJoin = true);
+    try {
+      await widget.api.requestZigbeePermitJoin(widget.gateway.baseUrl);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('已开放 Zigbee 入网窗口（60 秒）')),
+      );
+    } on ManagementApiException catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(error.message)));
+    } finally {
+      if (mounted) setState(() => _openingZigbeeJoin = false);
     }
   }
 
@@ -249,7 +305,12 @@ class _ManagementScreenState extends State<ManagementScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _GatewayCard(info: info, gateway: widget.gateway),
+              _GatewayCard(
+                info: info,
+                gateway: widget.gateway,
+                openingZigbeeJoin: _openingZigbeeJoin,
+                onOpenZigbeeJoin: _openZigbeeJoin,
+              ),
               if (_error != null) ...[
                 const SizedBox(height: 12),
                 _InlineNotice(
@@ -276,9 +337,14 @@ class _ManagementScreenState extends State<ManagementScreen> {
                 const _NoDevicesCard()
               else
                 for (var index = 0; index < devices.length; index++) ...[
-                  _DeviceCard(
+                  DeviceControlCard(
                     device: devices[index],
                     busy: _sendingCommand,
+                    onSetBrightness: (endpoint, value) => _sendBrightness(
+                      device: devices[index],
+                      endpoint: endpoint,
+                      brightness: value,
+                    ),
                     onTogglePower: (endpoint, value) => unawaited(
                       _sendPower(
                         device: devices[index],
@@ -307,10 +373,27 @@ class _ManagementScreenState extends State<ManagementScreen> {
 }
 
 class _GatewayCard extends StatelessWidget {
-  const _GatewayCard({required this.info, required this.gateway});
+  const _GatewayCard({
+    required this.info,
+    required this.gateway,
+    required this.openingZigbeeJoin,
+    required this.onOpenZigbeeJoin,
+  });
 
   final GatewayInfo info;
   final LanGateway gateway;
+  final bool openingZigbeeJoin;
+  final VoidCallback onOpenZigbeeJoin;
+
+  String _powerLabel(String state) {
+    return switch (state) {
+      'armed' => '已布防（外电正常）',
+      'unarmed' => '待布防（USB 供电）',
+      'mains_lost' => '外部掉电·保存中',
+      'safe_off' => '安全关机就绪',
+      _ => '未接入',
+    };
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -412,11 +495,50 @@ class _GatewayCard extends StatelessWidget {
                       ? AppColors.accentBright
                       : AppColors.warning,
                 ),
+                if (info.mqttConnected != null) ...[
+                  const Divider(height: 1),
+                  _InfoRow(
+                    label: '云端 MQTT',
+                    value: info.mqttConnected! ? '已连接' : '未连接',
+                    valueColor: info.mqttConnected!
+                        ? AppColors.accentBright
+                        : AppColors.warning,
+                  ),
+                ],
+                if (info.powerState != null) ...[
+                  const Divider(height: 1),
+                  _InfoRow(
+                    label: '掉电保持',
+                    value: _powerLabel(info.powerState!),
+                  ),
+                ],
+                if (info.socTempC != null) ...[
+                  const Divider(height: 1),
+                  _InfoRow(
+                    label: '芯片温度',
+                    value: '${info.socTempC!.toStringAsFixed(1)} °C',
+                  ),
+                ],
+                if (info.freeHeapBytes != null) ...[
+                  const Divider(height: 1),
+                  _InfoRow(
+                    label: '可用内存',
+                    value: '${(info.freeHeapBytes! / 1024).round()} KiB',
+                  ),
+                ],
                 const Divider(height: 1),
                 _InfoRow(label: '启动计数', value: '${info.bootCounter}'),
               ],
             ),
           ),
+          if (info.zigbeeReady) ...[
+            const SizedBox(height: 12),
+            SecondaryButton(
+              label: openingZigbeeJoin ? '正在开放入网…' : '开放 Zigbee 入网 (60s)',
+              icon: Icons.radar_rounded,
+              onPressed: openingZigbeeJoin ? null : onOpenZigbeeJoin,
+            ),
+          ],
         ],
       ),
     );
@@ -491,218 +613,6 @@ class _NoDevicesCard extends StatelessWidget {
             textAlign: TextAlign.center,
             style: AppTypography.caption,
           ),
-        ],
-      ),
-    );
-  }
-}
-
-class _DeviceCard extends StatelessWidget {
-  const _DeviceCard({
-    required this.device,
-    required this.busy,
-    required this.onTogglePower,
-  });
-
-  final ManagedDevice device;
-  final bool busy;
-  final void Function(ManagedEndpoint endpoint, bool value) onTogglePower;
-
-  @override
-  Widget build(BuildContext context) {
-    return GlassCard(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Container(
-                width: 42,
-                height: 42,
-                decoration: BoxDecoration(
-                  color: AppColors.cyan.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(13),
-                  border: Border.all(
-                    color: AppColors.cyan.withValues(alpha: 0.22),
-                  ),
-                ),
-                child: Icon(
-                  device.isBle
-                      ? Icons.bluetooth_rounded
-                      : Icons.sensors_rounded,
-                  color: AppColors.cyan,
-                  size: 21,
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      device.protocolLabel,
-                      style: AppTypography.title.copyWith(fontSize: 14.5),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      device.deviceId,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: AppTypography.monoText(
-                        fontSize: 11.5,
-                        color: AppColors.muted,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 8),
-              PillBadge(
-                label: device.online ? '在线' : '离线',
-                showDot: true,
-                tone: device.online ? PillTone.success : PillTone.warning,
-                compact: true,
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          if (device.endpoints.isEmpty)
-            const Text('暂无属性上报', style: AppTypography.caption)
-          else
-            for (final endpoint in device.endpoints) ...[
-              if (device.endpoints.length > 1)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 6, left: 2),
-                  child: Text(
-                    '端点 ${endpoint.endpoint}',
-                    style: AppTypography.caption.copyWith(
-                      color: AppColors.textSecondary,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-              for (
-                var index = 0;
-                index < endpoint.properties.length;
-                index++
-              ) ...[
-                _PropertyRow(
-                  property: endpoint.properties[index],
-                  endpoint: endpoint,
-                  busy: busy,
-                  onTogglePower: onTogglePower,
-                ),
-                if (index != endpoint.properties.length - 1)
-                  const SizedBox(height: 8),
-              ],
-              if (endpoint != device.endpoints.last) const SizedBox(height: 10),
-            ],
-        ],
-      ),
-    );
-  }
-}
-
-class _PropertyRow extends StatelessWidget {
-  const _PropertyRow({
-    required this.property,
-    required this.endpoint,
-    required this.busy,
-    required this.onTogglePower,
-  });
-
-  final ManagedProperty property;
-  final ManagedEndpoint endpoint;
-  final bool busy;
-  final void Function(ManagedEndpoint endpoint, bool value) onTogglePower;
-
-  IconData _iconFor(String name) {
-    return switch (name) {
-      'temperature' => Icons.thermostat_rounded,
-      'humidity' => Icons.water_drop_rounded,
-      'illuminance' => Icons.light_mode_rounded,
-      'brightness' => Icons.brightness_6_rounded,
-      'power' => Icons.power_settings_new_rounded,
-      _ => Icons.sensors_rounded,
-    };
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final unit = property.displayUnit.trim().isNotEmpty
-        ? property.displayUnit.trim()
-        : property.unit;
-    return SoftPanel(
-      padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
-      child: Row(
-        children: [
-          Container(
-            width: 34,
-            height: 34,
-            decoration: BoxDecoration(
-              color: AppColors.accent.withValues(alpha: 0.10),
-              borderRadius: BorderRadius.circular(11),
-            ),
-            child: Icon(
-              _iconFor(property.name),
-              size: 18,
-              color: AppColors.accentBright,
-            ),
-          ),
-          const SizedBox(width: 11),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  property.label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppTypography.title.copyWith(fontSize: 14),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  '${property.name} · ${property.unit.isEmpty ? '无单位' : property.unit}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppTypography.caption.copyWith(fontSize: 11.5),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 10),
-          if (property.name == 'power' && property.value is bool) ...[
-            Text(
-              property.formattedValue,
-              style: AppTypography.label.copyWith(
-                color: property.value == true
-                    ? AppColors.accentBright
-                    : AppColors.muted,
-              ),
-            ),
-            const SizedBox(width: 6),
-            Switch(
-              value: property.value == true,
-              activeThumbColor: AppColors.onAccent,
-              activeTrackColor: AppColors.accent,
-              onChanged: busy
-                  ? null
-                  : (value) => onTogglePower(endpoint, value),
-            ),
-          ] else
-            Text(
-              unit.isEmpty
-                  ? property.formattedValue
-                  : '${property.formattedValue} $unit',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: AppTypography.monoText(
-                fontSize: 14.5,
-                fontWeight: FontWeight.w600,
-                color: AppColors.text,
-              ),
-            ),
         ],
       ),
     );
